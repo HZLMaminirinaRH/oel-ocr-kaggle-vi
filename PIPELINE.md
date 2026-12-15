@@ -18,13 +18,14 @@ Expérience PyTorch isolée dans `~/oel-ocr-parity/kaggle_vi/`, distincte de `~/
 ## Paramètres, architecture et reproductibilité
 - `HEIGHT=32`, `HIDDEN=128`, `LR=0.003` (Adam), `BATCH_SIZE=8`, `MAX_EPOCHS=150`, `PATIENCE=35`, `TIME_LIMIT_SECONDS=3600`.
 - Déterminisme : graines `42` (`random`, `numpy`, `torch`, `torch.cuda`), `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `cudnn.deterministic=True`, `cudnn.benchmark=False`, `use_deterministic_algorithms(True, warn_only=True)`.
-- Modèle : `Conv2d(1,32,3)` + `ReLU` + `MaxPool2d(2,2)` + `Conv2d(32,64,3)` + `ReLU` + `MaxPool2d(2,2)` + `GRU(512, 128, bidirectional=True)` + `Linear(256, classes)` + `CTCLoss(blank=0)`.
+- Modèle : `Conv2d(1,32,3)` + `ReLU` + `MaxPool2d(2,2)` + `Conv2d(32,64,3)` + `ReLU` + `MaxPool2d(2,2)` + `GRU(512, 128, bidirectional=True)` + `Dropout(0.2)` (entraînement) + `Linear(256, classes)` + `CTCLoss(blank=0)`.
+- Scheduler & augmentation (`run_11`/`run_12`) : `ReduceLROnPlateau(mode="min", factor=0.5, patience=8, min_lr=1e-5)` et augmentation légère à la volée sur `train_ds` (contraste `0.85..1.15`, luminosité `-0.05..0.05`, bruit gaussien `sigma <= 0.03`).
 
 ## Métriques
 - `train_loss_sum`, `train_cer`, `val_cer` (micro-moyenne `errors / max(chars, 1)`), `val_cer_line_mean` (moyenne des CER par ligne, comparable à `oel-ocr1`) et `val_wer` (décodage glouton).
 
 ## Écarts documentés avec `oel-ocr1`
-- Architecture : CNN + BiGRU (`train_vi.py`) vs fenêtres 12x32 sans CNN + BiGRU à porte candidate séparée (`oel-ocr1`).
+- Architecture : historique = fenêtres 12x32 sans CNN (`oel-ocr1` initial) ; évolution validée (commit `064f6db`) = CNN 2D + BiGRU alignés entre `train_vi.py` et `oel-ocr1` (`OEL2_MAGIC`), avec réordonnancement des portes GRU `(r, z, n)` → `(z, r, n)` lors de l'export `.pt` → `.bin`.
 - Prétraitement : `BILINEAR` avec inversion `1 - p` vs `Triangle` avec inversion `1 - p`.
 - Décodage : glouton (`train_vi.py`) vs faisceau avec pénalités (`oel-ocr1`).
 

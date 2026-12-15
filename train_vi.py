@@ -43,8 +43,10 @@ def read_tsv(path):
 
 
 class Lines(Dataset):
-    def __init__(self, root, rows, alphabet):
+    def __init__(self, root, rows, alphabet, augment=False):
         self.root, self.rows, self.ids = root, rows, {c: i + 1 for i, c in enumerate(alphabet)}
+        self.augment = augment
+        self.rng = np.random.default_rng(42)
 
     def __len__(self):
         return len(self.rows)
@@ -62,6 +64,12 @@ class Lines(Dataset):
             width = max(1, int(im.width * HEIGHT / im.height + 0.5))
             im = im.resize((width, HEIGHT), Image.Resampling.BILINEAR)
             arr = 1.0 - (np.asarray(im, dtype=np.float32) / 255.0)
+            if self.augment:
+                alpha = float(self.rng.uniform(0.85, 1.15))
+                beta = float(self.rng.uniform(-0.05, 0.05))
+                sigma = float(self.rng.uniform(0.0, 0.03))
+                noise = self.rng.normal(0.0, sigma, arr.shape).astype(np.float32)
+                arr = np.clip(arr * alpha + beta + noise, 0.0, 1.0)
         missing = sorted(set(text) - self.ids.keys())
         if missing:
             raise ValueError(f"Caractère hors alphabet pour {rel}: {missing!r}")
@@ -91,12 +99,13 @@ class OCR(nn.Module):
             nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2, 2),
         )
         self.rnn = nn.GRU(64 * (HEIGHT // 4), HIDDEN, bidirectional=True, batch_first=True)
+        self.drop = nn.Dropout(0.2)
         self.head = nn.Linear(HIDDEN * 2, classes)
 
     def forward(self, images):
         x = self.cnn(images).permute(0, 3, 1, 2).flatten(2)
         x, _ = self.rnn(x)
-        return self.head(x).log_softmax(2)
+        return self.head(self.drop(x)).log_softmax(2)
 
 
 def decode(log_probs, length, alphabet):
@@ -181,13 +190,16 @@ def main():
         "time_limit_seconds": TIME_LIMIT_SECONDS,
     }
     (output / "run.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-    train_ds, val_ds = Lines(root, train_rows, alphabet), Lines(root, val_rows, alphabet)
+    train_ds, val_ds = Lines(root, train_rows, alphabet, augment=True), Lines(root, val_rows, alphabet)
     generator = torch.Generator().manual_seed(42)
     train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True,
                               collate_fn=collate, generator=generator)
     val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate)
     model = OCR(len(alphabet) + 1).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=8, min_lr=1e-5
+    )
     loss_fn = nn.CTCLoss(blank=0, zero_infinity=True)
     best, stale, started = math.inf, 0, time.monotonic()
     log = output / "metrics.jsonl"
@@ -215,9 +227,11 @@ def main():
         except TimeoutError as exc:
             print(f"{exc}; métriques de cette époque non enregistrées.", flush=True)
             break
+        scheduler.step(val_cer)
         record = {"epoch": epoch, "train_loss_sum": round(total_loss, 6), "train_cer": round(train_cer, 6),
                   "val_cer": round(val_cer, 6), "val_cer_line_mean": round(val_cer_line, 6),
-                  "val_wer": round(val_wer, 6), "elapsed_seconds": round(time.monotonic() - started, 2)}
+                  "val_wer": round(val_wer, 6), "lr": round(optimizer.param_groups[0]["lr"], 8),
+                  "elapsed_seconds": round(time.monotonic() - started, 2)}
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)
