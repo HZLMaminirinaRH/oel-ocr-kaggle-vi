@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Entraîneur OCR vietnamien BiGRU+CTC; l'exécution lance effectivement l'entraînement."""
 import argparse
+import hashlib
 import json
 import math
+import os
 import random
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -116,22 +119,35 @@ def edit_distance(a, b):
     return prev[-1]
 
 
-def cer(model, loader, device, alphabet, deadline):
+def sha256_file(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def evaluate(model, loader, device, alphabet, deadline):
     model.eval()
-    errors = chars = 0
+    c_err = c_tot = w_err = w_tot = 0
+    line_cer_sum = 0.0
+    preds = []
     with torch.no_grad():
         for images, _, widths, _, texts in loader:
             if time.monotonic() >= deadline:
-                raise TimeoutError("Budget de temps atteint pendant la validation")
-            images = images.to(device)
-            out = model(images).cpu()
+                raise TimeoutError("Budget de temps atteint pendant l’évaluation")
+            out = model(images.to(device)).cpu()
             for i, text in enumerate(texts):
                 pred = decode(out[i], int(widths[i]) // 4, alphabet)
-                errors += edit_distance(pred, text)
-                chars += len(text)
+                ed = edit_distance(pred, text)
+                c_err += ed
+                c_tot += len(text)
+                l_cer = ed / max(len(text), 1)
+                line_cer_sum += l_cer
+                rw, pw = text.split(), pred.split()
+                w_err += edit_distance(pw, rw)
+                w_tot += len(rw)
+                preds.append({"ref": text, "pred": pred, "cer": round(l_cer, 6)})
     if time.monotonic() >= deadline:
-        raise TimeoutError("Budget de temps atteint pendant la validation")
-    return errors / max(chars, 1)
+        raise TimeoutError("Budget de temps atteint pendant l’évaluation")
+    n = max(len(preds), 1)
+    return c_err / max(c_tot, 1), line_cer_sum / n, w_err / max(w_tot, 1), preds
 
 
 def main():
@@ -152,7 +168,11 @@ def main():
     output.mkdir(parents=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     metadata = {
-        "torch": torch.__version__, "pillow": PIL.__version__, "numpy": np.__version__,
+        "python": sys.version.split()[0], "torch": torch.__version__,
+        "cuda": torch.version.cuda, "cudnn": torch.backends.cudnn.version(),
+        "pillow": PIL.__version__, "numpy": np.__version__,
+        "train_tsv_sha256": sha256_file(root / "train.tsv"),
+        "val_tsv_sha256": sha256_file(root / "val.tsv"),
         "device": str(device), "gpu_count": torch.cuda.device_count(),
         "gpu_names": [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
         "alphabet_size": len(alphabet), "train_lines": len(train_rows),
@@ -190,12 +210,14 @@ def main():
             print("Budget atteint avant la validation; CER de cette époque non enregistré.", flush=True)
             break
         try:
-            val_cer = cer(model, val_loader, device, alphabet, deadline)
+            val_cer, val_cer_line, val_wer, val_preds = evaluate(model, val_loader, device, alphabet, deadline)
+            train_cer, _, _, _ = evaluate(model, train_loader, device, alphabet, deadline)
         except TimeoutError as exc:
-            print(f"{exc}; CER de cette époque non enregistré.", flush=True)
+            print(f"{exc}; métriques de cette époque non enregistrées.", flush=True)
             break
-        record = {"epoch": epoch, "train_loss_sum": total_loss, "val_cer": val_cer,
-                  "elapsed_seconds": round(time.monotonic() - started, 2)}
+        record = {"epoch": epoch, "train_loss_sum": round(total_loss, 6), "train_cer": round(train_cer, 6),
+                  "val_cer": round(val_cer, 6), "val_cer_line_mean": round(val_cer_line, 6),
+                  "val_wer": round(val_wer, 6), "elapsed_seconds": round(time.monotonic() - started, 2)}
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)
@@ -203,6 +225,8 @@ def main():
             best, stale = val_cer, 0
             torch.save({"model": model.state_dict(), "alphabet": alphabet,
                         "best_val_cer": best, "epoch": epoch}, output / "best.pt")
+            (output / "val_best_predictions.jsonl").write_text(
+                "\n".join(json.dumps(x, ensure_ascii=False) for x in val_preds) + "\n", encoding="utf-8")
         else:
             stale += 1
         if stale >= PATIENCE or time.monotonic() - started >= TIME_LIMIT_SECONDS:
@@ -211,7 +235,13 @@ def main():
 
 
 if __name__ == "__main__":
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(42)
     np.random.seed(42)
     torch.manual_seed(42)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(42)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True, warn_only=True)
     main()
