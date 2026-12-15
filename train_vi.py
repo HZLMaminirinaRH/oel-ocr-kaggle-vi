@@ -21,10 +21,10 @@ from torch.utils.data import DataLoader, Dataset
 
 HEIGHT = 32
 HIDDEN = 96
-LR = 0.001
+LR = 0.003
 BATCH_SIZE = 8
-MAX_EPOCHS = 40
-PATIENCE = 8
+MAX_EPOCHS = 150
+PATIENCE = 35
 TIME_LIMIT_SECONDS = 3600
 
 
@@ -61,7 +61,7 @@ class Lines(Dataset):
             im = im.convert("L")
             width = max(1, int(im.width * HEIGHT / im.height + 0.5))
             im = im.resize((width, HEIGHT), Image.Resampling.BILINEAR)
-            arr = np.asarray(im, dtype=np.float32) / 255.0
+            arr = 1.0 - (np.asarray(im, dtype=np.float32) / 255.0)
         missing = sorted(set(text) - self.ids.keys())
         if missing:
             raise ValueError(f"Caractère hors alphabet pour {rel}: {missing!r}")
