@@ -23,8 +23,8 @@ HEIGHT = 32
 HIDDEN = 96
 LR = 0.003
 BATCH_SIZE = 8
-MAX_EPOCHS = 150
-PATIENCE = 35
+MAX_EPOCHS = 200
+PATIENCE = 45
 TIME_LIMIT_SECONDS = 3600
 
 
@@ -188,6 +188,7 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate)
     model = OCR(len(alphabet) + 1).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=MAX_EPOCHS, eta_min=3e-4)
     loss_fn = nn.CTCLoss(blank=0, zero_infinity=True)
     best, stale, started = math.inf, 0, time.monotonic()
     log = output / "metrics.jsonl"
@@ -205,6 +206,8 @@ def main():
             loss.backward()
             optimizer.step()
             total_loss += float(loss.detach())
+        cur_lr = optimizer.param_groups[0]["lr"]
+        scheduler.step()
         deadline = started + TIME_LIMIT_SECONDS
         if time.monotonic() >= deadline:
             print("Budget atteint avant la validation; CER de cette époque non enregistré.", flush=True)
@@ -217,7 +220,7 @@ def main():
             break
         record = {"epoch": epoch, "train_loss_sum": round(total_loss, 6), "train_cer": round(train_cer, 6),
                   "val_cer": round(val_cer, 6), "val_cer_line_mean": round(val_cer_line, 6),
-                  "val_wer": round(val_wer, 6), "elapsed_seconds": round(time.monotonic() - started, 2)}
+                  "val_wer": round(val_wer, 6), "lr": round(cur_lr, 6), "elapsed_seconds": round(time.monotonic() - started, 2)}
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)

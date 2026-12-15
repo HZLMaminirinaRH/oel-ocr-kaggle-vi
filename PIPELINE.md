@@ -11,12 +11,12 @@ Expérience PyTorch isolée dans `~/oel-ocr-parity/kaggle_vi/`, distincte de `~/
 ## Sorties
 - `--output-dir` (défaut `/kaggle/working/oel_ocr_vi_run`, refuse d’écraser un dossier existant) :
   - `run.json` : paramètres, comptages, versions (`python`, `torch`, `cuda`, `cudnn`, `pillow`, `numpy`), matériel (`device`, `gpu_count`, `gpu_names`) et empreintes `train_tsv_sha256` / `val_tsv_sha256`.
-  - `metrics.jsonl` : par époque (`epoch`, `train_loss_sum`, `train_cer`, `val_cer`, `val_cer_line_mean`, `val_wer`, `elapsed_seconds`).
+  - `metrics.jsonl` : par époque (`epoch`, `train_loss_sum`, `train_cer`, `val_cer`, `val_cer_line_mean`, `val_wer`, `lr`, `elapsed_seconds`).
   - `best.pt` : état du modèle, alphabet, `best_val_cer` et `epoch`.
   - `val_best_predictions.jsonl` : prédictions brutes (`ref`, `pred`, `cer`) du meilleur checkpoint sur `val.tsv`.
 
 ## Paramètres, architecture et reproductibilité
-- `HEIGHT=32`, `HIDDEN=96`, `LR=0.003` (Adam), `BATCH_SIZE=8`, `MAX_EPOCHS=150`, `PATIENCE=35`, `TIME_LIMIT_SECONDS=3600`.
+- `HEIGHT=32`, `HIDDEN=96`, `LR=0.003` (Adam + `CosineAnnealingLR` vers `3e-4`), `BATCH_SIZE=8`, `MAX_EPOCHS=200`, `PATIENCE=45`, `TIME_LIMIT_SECONDS=3600`.
 - Déterminisme : graines `42` (`random`, `numpy`, `torch`, `torch.cuda`), `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `cudnn.deterministic=True`, `cudnn.benchmark=False`, `use_deterministic_algorithms(True, warn_only=True)`.
 - Modèle : `Conv2d(1,32,3)` + `ReLU` + `MaxPool2d(2,2)` + `Conv2d(32,64,3)` + `ReLU` + `MaxPool2d(2,2)` + `GRU(512, 96, bidirectional=True)` + `Linear(192, classes)` + `CTCLoss(blank=0)`.
 
@@ -30,6 +30,6 @@ Expérience PyTorch isolée dans `~/oel-ocr-parity/kaggle_vi/`, distincte de `~/
 
 ## Plan de validation
 1. Aucun entraînement sans plan bref et confirmation explicite.
-2. Sélection du meilleur checkpoint `best.pt` uniquement sur `val_cer` (`PATIENCE=35`).
+2. Sélection du meilleur checkpoint `best.pt` uniquement sur `val_cer` (`PATIENCE=45`).
 3. Vérifier sur `val` l’absence d’effondrement CTC, la baisse de `val_cer`/`val_wer` et les traces `val_best_predictions.jsonl` avant toute évaluation finale unique sur `test.tsv`.
 4. Les résultats sur ce corpus synthétique ne démontrent pas la généralisation sur documents réels.
